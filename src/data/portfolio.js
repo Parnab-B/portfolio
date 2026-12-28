@@ -6,6 +6,8 @@ export const profile = {
   summary:
     "A cybersecurity-focused Computer Science student interested in threat detection, network security, vulnerability assessment and building practical security solutions.",
   email: "parnabb750@gmail.com",
+  formsubmitId: "32b19714d446ff82041dd23197b0b0fb",
+  web3formsKey: "",
   phone: "+91-7501642864",
   linkedin: "https://www.linkedin.com/in/bhattacharyaparnab",
   github: "https://github.com/Parnab-B",
