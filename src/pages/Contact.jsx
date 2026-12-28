@@ -5,14 +5,49 @@ import { profile } from "../data/portfolio";
 const topics = ["SOC / Security Role", "Project Collaboration", "Vulnerability Assessment", "General Inquiry"];
 
 const EMAIL_REGEX = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+const TYPO_DOMAINS = new Set([
+  "gamil.com", "gmial.com", "gmal.com", "gmaill.com", "gnail.com", "gmail.co", "gmail.con", "gmail.cm", "gmail.om",
+  "yaho.com", "yahooo.com", "yhoo.com", "yahoo.con",
+  "hotmal.com", "hotnail.com", "hotmai.com", "hotmail.con",
+  "outlok.com", "outloo.com", "outlook.con",
+]);
+const BLOCKED_DOMAINS = new Set([
+  "example.com", "example.org", "example.net", "test.com", "fake.com", "invalid.com",
+  "mailinator.com", "tempmail.com", "10minutemail.com", "guerrillamail.com", "yopmail.com",
+]);
 
-function isValidEmail(value) {
-  const trimmed = value.trim();
+function isValidEmailSyntax(value) {
+  const trimmed = value.trim().toLowerCase();
   if (!EMAIL_REGEX.test(trimmed)) return false;
   const [local, domain] = trimmed.split("@");
   if (!local || !domain || local.includes("..") || domain.includes("..")) return false;
+  if (TYPO_DOMAINS.has(domain) || BLOCKED_DOMAINS.has(domain)) return false;
   const tld = domain.split(".").pop() || "";
   return tld.length >= 2 && !/^\d+$/.test(tld);
+}
+
+async function hasValidMailServer(email) {
+  const domain = email.trim().toLowerCase().split("@")[1];
+  if (!domain) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch(
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=MX`,
+      { headers: { Accept: "application/dns-json" }, signal: controller.signal }
+    );
+    if (!res.ok) return true;
+    const data = await res.json();
+    if (data.Status === 3) return false; // NXDOMAIN — domain does not exist
+    if (data.Status === 0) {
+      return Array.isArray(data.Answer) && data.Answer.some((rec) => rec.type === 15);
+    }
+    return true;
+  } catch {
+    return true; // Do not block if DNS lookup itself is unreachable/offline
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export default function Contact() {
@@ -40,16 +75,28 @@ export default function Contact() {
     setForm((prev) => ({ ...prev, [name]: value }));
   };
 
-  const validateEmailOnBlur = () => {
-    if (form.email.trim() && !isValidEmail(form.email)) {
-      setErrors((prev) => ({ ...prev, email: "Enter a valid email" }));
+  const validateEmailOnBlur = async () => {
+    const email = form.email.trim();
+    if (!email) return;
+    if (!isValidEmailSyntax(email)) {
+      setErrors((prev) => ({ ...prev, email: "Invalid email" }));
+      return;
+    }
+    const mxOk = await hasValidMailServer(email);
+    if (!mxOk) {
+      setErrors((prev) => ({ ...prev, email: "Invalid email" }));
     }
   };
 
-  const validateForm = () => {
+  const validateForm = async () => {
     const nextErrors = {};
     if (!form.name.trim()) nextErrors.name = "Please enter your name";
-    if (!isValidEmail(form.email)) nextErrors.email = "Enter a valid email";
+    const email = form.email.trim();
+    if (!isValidEmailSyntax(email)) {
+      nextErrors.email = "Invalid email";
+    } else if (!(await hasValidMailServer(email))) {
+      nextErrors.email = "Invalid email";
+    }
     if (!form.message.trim()) nextErrors.message = "Please enter a message";
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
@@ -78,48 +125,59 @@ export default function Contact() {
   const submit = async (e) => {
     e.preventDefault();
     if (status === "sending") return;
-    if (!validateForm()) return;
-
-    setStatus("sending");
     setErrorMsg("");
+    setStatus("sending");
+
+    const isValid = await validateForm();
+    if (!isValid) {
+      setStatus("idle");
+      return;
+    }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 18000);
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
     const subjectLine = form.subject.trim() || `Portfolio enquiry from ${form.name.trim()}`;
 
     try {
       const useWeb3Forms = Boolean(profile.web3formsKey);
-      const endpoint = useWeb3Forms
-        ? "https://api.web3forms.com/submit"
-        : `https://formsubmit.co/ajax/${profile.formsubmitId || profile.email}`;
+      let res;
 
-      const payload = useWeb3Forms
-        ? {
+      if (useWeb3Forms) {
+        res = await fetch("https://api.web3forms.com/submit", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
             access_key: profile.web3formsKey,
             name: form.name.trim(),
             email: form.email.trim(),
             subject: subjectLine,
             message: form.message.trim(),
-          }
-        : {
-            name: form.name.trim(),
-            email: form.email.trim(),
-            _replyto: form.email.trim(),
-            _subject: subjectLine,
-            message: form.message.trim(),
-            _captcha: "false",
-            _template: "table",
-          };
+          }),
+          signal: controller.signal,
+        });
+      } else {
+        const body = new FormData();
+        body.append("name", form.name.trim());
+        body.append("email", form.email.trim());
+        body.append("_replyto", form.email.trim());
+        body.append("_subject", subjectLine);
+        body.append("message", form.message.trim());
+        body.append("_captcha", "false");
+        body.append("_template", "table");
 
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
+        res = await fetch(
+          "https://formsubmit.co/ajax/32b19714d446ff82041dd23197b0b0fb",
+          {
+            method: "POST",
+            headers: { Accept: "application/json" },
+            body,
+            signal: controller.signal,
+          }
+        );
+      }
 
       const data = await res.json().catch(() => ({}));
       const ok = res.ok && data.success !== false && data.success !== "false";
@@ -133,7 +191,7 @@ export default function Contact() {
     } catch (err) {
       setStatus("error");
       if (err.name === "AbortError") {
-        setErrorMsg("The mail relay took too long to respond.");
+        setErrorMsg("FormSubmit did not respond in time (common on localhost or unactivated domains).");
       } else {
         setErrorMsg(err.message || "Could not send right now.");
       }
